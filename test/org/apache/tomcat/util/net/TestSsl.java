@@ -332,6 +332,80 @@ public class TestSsl extends TomcatBaseTest {
     }
 
 
+    @Test
+    public void testSniHostNameCaseAndTrailingPeriod() throws Exception {
+        System.setProperty("jsse.enableSNIExtension", "true");
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setProperty("strictSni", "true");
+
+        File appDir = new File(getBuildDirectory(), "webapps/examples");
+        Context ctxt  = tomcat.addWebapp(null, "/examples", appDir.getAbsolutePath());
+        ctxt.addApplicationListener(WsContextListener.class.getName());
+
+        TesterSupport.initSsl(tomcat);
+
+        // Add another config for foobar
+        SSLHostConfig sslHostConfig = new SSLHostConfig();
+        SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(sslHostConfig, Type.UNDEFINED);
+        sslHostConfig.addCertificate(certificate);
+        certificate.setCertificateKeystoreFile(new File(TesterSupport.LOCALHOST_RSA_JKS).getAbsolutePath());
+        certificate.setCertificateKeystorePassword(TesterSupport.JKS_PASS);
+        sslHostConfig.setHostName("foobar");
+        tomcat.getConnector().addSslHostConfig(sslHostConfig);
+
+        tomcat.start();
+
+        // SNI uses the default config, the protocol host name uses the foobar config
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest("something", "foobar"));
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest("something", "FOOBAR"));
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest("something", "foobar."));
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                doSniRequest("something", "FooBar."));
+
+        // SNI and the protocol host name use the same config
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                doSniRequest("foobar", "foobar"));
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                doSniRequest("foobar", "FOOBAR"));
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                doSniRequest("foobar", "foobar."));
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                doSniRequest("something", "localhost"));
+    }
+
+
+    private int doSniRequest(String sniHostName, String host) throws Exception {
+        // Use a new client SSLContext for each request so the TLS session (and
+        // the SNI host name it was created with) is never resumed
+        ClientSSLSocketFactory clientSSLSocketFactory = TesterSupport.configureClientSsl();
+        SSLSocket sslSocket = (SSLSocket) clientSSLSocketFactory.createSocket("localhost", getPort());
+        List<SNIServerName> serverNames = new ArrayList<>(1);
+        serverNames.add(new SNIHostName(sniHostName));
+        SSLParameters params = sslSocket.getSSLParameters();
+        params.setServerNames(serverNames);
+        sslSocket.setSSLParameters(params);
+
+        Client client = new Client();
+        client.setPort(getPort());
+        client.setRequest(new String[] {
+                "GET /examples/servlets/servlet/HelloWorldExample HTTP/1.1" + CRLF +
+                    "Host: " + host + CRLF +
+                    "Connection: Close" + CRLF +
+                    CRLF
+                });
+        client.connect(sslSocket);
+        try {
+            client.processRequest(true);
+            return client.getStatusCode();
+        } finally {
+            client.disconnect();
+        }
+    }
+
+
     private static final class Client extends SimpleHttpClient {
 
         @Override
